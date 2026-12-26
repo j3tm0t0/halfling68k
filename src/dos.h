@@ -246,8 +246,8 @@ static inline int _dos_conctrlscroll(int first, int count)
 
 /* drive / misc */
 static inline int _dos_fflush(void)        { return DOS_CALL0(0xFF0D); }
-static inline int _dos_chgdrv(int drv)        { return DOS_CALL_W(0xFF0E, drv); } /* 0=A, 1=B */
-static inline int _dos_curdrv(void)        { return DOS_CALL0(0xFF19); }        /* 0=A, 1=B */
+static inline int _dos_chgdrv(int drv)        { return DOS_CALL_W(0xFF0E, drv); } /* 0=A, 1=B, ... */
+static inline int _dos_curdrv(void)        { return DOS_CALL0(0xFF19); }        /* 0=A, 1=B, ... */
 static inline int _dos_getdate(void)        { return DOS_CALL0(0xFF2A); }
 static inline int _dos_gettime(void)        { return DOS_CALL0(0xFF2C); }
 static inline int _dos_vernum(void)        { return DOS_CALL0(0xFF30); }

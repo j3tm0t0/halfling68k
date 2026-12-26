@@ -10,6 +10,7 @@
 #include "../fatfs/ff.h"
 #include "../fatfs/diskio.h"
 #include "dos.h"
+#include "drives.h"
 #include "minilibc.h"
 #include "console.h"
 #include "fefunc.h"
@@ -247,8 +248,8 @@ static int conctrl_screen_mode(int mode)
 
 /* ---------- volumes ---------- */
 
-static FATFS fs[2];
-static int mounted[2];
+static FATFS fs[MAX_DRIVES];
+static int mounted[MAX_DRIVES];
 
 /* IOCS _B_DRVCHK with D2=8 (OS eject check): D0 is -1 if the
  * disk was ejected since the previous check, 1 if not.  Returns
@@ -259,6 +260,8 @@ static int disk_swapped(int idx)
     register int d1 __asm__("d1");
     register int d2 __asm__("d2") = 8;
     int pda = idx == 0 ? 0x90 : 0x91;    /* A:=FD0, B:=FD1 */
+    if (idx >= FD_DRIVES)
+        return 0;    /* fixed disk */
     d1 = pda << 8;
     __asm__ __volatile__("trap #15" : "+d"(d0), "+d"(d1), "+d"(d2)
                  :: "cc", "memory");
@@ -282,14 +285,14 @@ static int dos_err(FRESULT r)
     }
 }
 
-/* drive index 0/1 a path refers to, or -1 for current drive */
+/* drive index (A: = 0) a path refers to, or -1 for current drive */
 static int path_drive_idx(const char *path)
 {
     if (path && path[0] && path[1] == ':') {
         int c = path[0];
         if (c >= 'a' && c <= 'z')
             c -= 32;
-        if (c == 'A' || c == 'B')
+        if (c >= 'A' && c < 'A' + drive_count())
             return c - 'A';
         return -2;    /* invalid drive letter */
     }
@@ -312,15 +315,14 @@ static int ensure_mounted_idx(int idx)
     char drv[3];
     FRESULT r;
 
-    if (idx < 0 || idx > 1)
+    if (idx < 0 || idx >= drive_count())
         return DOS_ERR_INVALID_DRIVE;
     if (mounted[idx]) {
         if (!disk_swapped(idx))
             return 0;
         mounted[idx] = 0;    /* swapped: fall through and remount */
         invalidate_drive(idx);
-        { extern void disk_cache_invalidate(unsigned char);
-          disk_cache_invalidate((unsigned char)idx); }
+        disk_cache_invalidate((unsigned char)idx);
     }
     drv[0] = (char)('A' + idx);
     drv[1] = ':';
@@ -383,7 +385,7 @@ static struct {
     FIL fil;
     int used;
     void *owner;        /* PSP of the opener */
-    int drive;          /* volume index 0/1 */
+    int drive;          /* volume index */
     char name[176];
 } handles[MAX_HANDLES];
 
@@ -519,7 +521,7 @@ static struct {
     int atr;        /* attribute mask */
     int label_pending;    /* volume label not yet returned */
     char label[16];
-    int drive;            /* volume index 0/1 */
+    int drive;            /* volume index */
     void *owner;          /* PSP of the searching process */
     struct dos_filbuf *buf; /* caller's search buffer */
 } searches[MAX_SEARCHES];
@@ -1647,9 +1649,9 @@ int dos_dispatch(int fn, const void *args, unsigned short *frame,
             if (handles[idx].used)
                 f_sync(&handles[idx].fil);
         return 0;
-    case 0x0E:    /* _CHGDRV: 0=A, 1=B; returns number of drives */
+    case 0x0E:    /* _CHGDRV: 0=A, 1=B, ...; returns number of drives */
         idx = ARG_W(0);
-        if (idx < 0 || idx > 1)
+        if (idx < 0 || idx >= drive_count())
             return DOS_ERR_INVALID_DRIVE;
         err = ensure_mounted_idx(idx);    /* remounts if swapped */
         if (err)
@@ -1660,7 +1662,7 @@ int dos_dispatch(int fn, const void *args, unsigned short *frame,
             if (r != FR_OK)
                 return dos_err(r);
         }
-        return 2;
+        return drive_count();
     case 0x19:    /* _CURDRV */
         return cur_drive_idx();
     case 0x2A:    /* _GETDATE */
@@ -1669,7 +1671,7 @@ int dos_dispatch(int fn, const void *args, unsigned short *frame,
         return (int)(get_fattime() & 0xFFFF);
     case 0x30:    /* _VERNUM: '68'<<16 | major<<8 | minor (3.02) */
         return 0x36380302;
-    case 0x36: {    /* _DSKFRE: drv 0=current,1=A,2=B */
+    case 0x36: {    /* _DSKFRE: drv 0=current,1=A,2=B,... */
         struct dos_freeinf *buf = ARG_P(2);
         DWORD nclst;
         FATFS *fsp;
@@ -1913,7 +1915,7 @@ int dos_dispatch(int fn, const void *args, unsigned short *frame,
             return dos_err(r);
         return ARG_W(4);
     }
-    case 0x47: {    /* _CURDIR: drv 0=current,1=A,2=B */
+    case 0x47: {    /* _CURDIR: drv 0=current,1=A,2=B,... */
         char *buf = ARG_P(2);
         char cwd[160];
         int cur, i;
@@ -2258,7 +2260,8 @@ int dos_dispatch(int fn, const void *args, unsigned short *frame,
         return (int)fcb;
     }
     case 0x8F: {  /* _ASSIGN: virtual drive assignment */
-        /* Only A: and B: are real drives.  Other letters do
+        /* Only the floppies and the hard disk partitions
+         * found at startup are real.  Other letters do
          * not exist (0) unless a resident program such as
          * LZDSYS has assigned them (0x50); such programs hook
          * the DOS calls for their drive themselves, so we
@@ -2278,7 +2281,7 @@ int dos_dispatch(int fn, const void *args, unsigned short *frame,
                     strcpy(dst, assign_path[drv]);
                 return assign_mode[drv];
             }
-            if (drv >= 2)
+            if (drv >= drive_count())
                 return 0;           /* drive does not exist */
             if (dst) {
                 dst[0] = 'A' + drv;

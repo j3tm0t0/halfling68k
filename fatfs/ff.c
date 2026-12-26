@@ -1187,6 +1187,7 @@ static DWORD get_fat (        /* 0xFFFFFFFF:Disk error, 1:Internal error, 2..0x7
         case FS_FAT16 :
             if (move_window(fs, fs->fatbase + (clst / (SS(fs) / 2))) != FR_OK) break;
             val = ld_word(fs->win + clst * 2 % SS(fs));        /* Simple WORD array */
+            if (fs->fat16be) val = ((val & 0xFF) << 8) | (val >> 8);    /* Halfling68k */
             break;
 
         case FS_FAT32 :
@@ -1266,6 +1267,7 @@ static FRESULT put_fat (    /* FR_OK(0):succeeded, !=0:error */
         case FS_FAT16:
             res = move_window(fs, fs->fatbase + (clst / (SS(fs) / 2)));
             if (res != FR_OK) break;
+            if (fs->fat16be) val = ((val & 0xFF) << 8) | ((val >> 8) & 0xFF);    /* Halfling68k */
             st_word(fs->win + clst * 2 % SS(fs), (WORD)val);    /* Simple WORD array */
             fs->wflag = 1;
             break;
@@ -3307,14 +3309,17 @@ static DWORD make_rand (
    at offset 18 in big-endian form instead of the DOS BPB at offset 11:
      +18 WORD bytes/sector, +20 BYTE sectors/cluster, +21 BYTE FATs,
      +22 WORD reserved sectors, +24 WORD root entries,
-     +26 WORD total sectors, +28 BYTE media, +29 BYTE sectors/FAT.
+     +26 WORD total sectors, +28 BYTE media, +29 BYTE sectors/FAT,
+     +30 LONG total sectors when the WORD at +26 is 0 (hard disks).
+   FAT16 entries on such volumes are big-endian too (fs->fat16be).
    If the DOS BPB is absent but that form is present and sane, rewrite
    the in-memory window as a DOS BPB so the normal mount path works.
    The window is not marked dirty, so the disk itself is untouched. */
 static void x68k_bpb_translate (FATFS* fs)
 {
     BYTE* w = fs->win;
-    WORD bps, rsvd, rootent, totsec;
+    WORD bps, rsvd, rootent;
+    DWORD totsec;
     BYTE spc, nfats, media, fatsz;
 
     if (w[BS_JmpBoot] != 0x60) return;                    /* m68k BRA.S */
@@ -3324,7 +3329,8 @@ static void x68k_bpb_translate (FATFS* fs)
     nfats   = w[21];
     rsvd    = (WORD)((w[22] << 8) | w[23]);
     rootent = (WORD)((w[24] << 8) | w[25]);
-    totsec  = (WORD)((w[26] << 8) | w[27]);
+    totsec  = ((DWORD)w[26] << 8) | w[27];
+    if (totsec == 0) totsec = ((DWORD)w[30] << 24) | ((DWORD)w[31] << 16) | ((DWORD)w[32] << 8) | w[33];
     media   = w[28];
     fatsz   = w[29];
     if (bps != SS(fs) || spc == 0 || (spc & (spc - 1)) != 0
@@ -3336,9 +3342,11 @@ static void x68k_bpb_translate (FATFS* fs)
     st_word(w + BPB_RsvdSecCnt, rsvd);
     w[BPB_NumFATs] = nfats;
     st_word(w + BPB_RootEntCnt, rootent);
-    st_word(w + BPB_TotSec16, totsec);
+    st_word(w + BPB_TotSec16, totsec < 0x10000 ? (WORD)totsec : 0);
+    st_dword(w + BPB_TotSec32, totsec < 0x10000 ? 0 : totsec);
     w[BPB_Media] = media;
     st_word(w + BPB_FATSz16, fatsz);
+    fs->fat16be = 1;
 }
 
 
@@ -3352,6 +3360,7 @@ static UINT check_fs (    /* 0:FAT/FAT32 VBR, 1:exFAT VBR, 2:Not FAT and valid B
 
 
     fs->wflag = 0; fs->winsect = (LBA_t)0 - 1;        /* Invaidate window */
+    fs->fat16be = 0;
     if (move_window(fs, sect) != FR_OK) return 4;    /* Load the boot sector */
     x68k_bpb_translate(fs);    /* Halfling68k: X68000 big-endian BPB */
     sign = ld_word(fs->win + BS_55AA);

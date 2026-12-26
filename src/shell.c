@@ -9,6 +9,7 @@
  */
 #include "console.h"
 #include "dos.h"
+#include "drives.h"
 #include "minilibc.h"
 #include "version.h"
 
@@ -101,14 +102,14 @@ static int has_wildcard(const char *s)
     return strchr(s, '*') != NULL || strchr(s, '?') != NULL;
 }
 
-/* drive letter ('A'/'B') a path refers to, or 0 for current drive */
+/* drive letter ('A', 'B', ...) a path refers to, or 0 for current drive */
 static int path_drive(const char *path)
 {
     if (path && path[0] && path[1] == ':') {
         int c = path[0];
         if (c >= 'a' && c <= 'z')
             c -= 32;
-        if (c == 'A' || c == 'B')
+        if (c >= 'A' && c < 'A' + drive_count())
             return c;
     }
     return 0;
@@ -231,7 +232,7 @@ static void cmd_help(void)
 "Commands:\r\n"
 "  DIR [path]        list directory (wildcards OK)   LS = DIR\r\n"
 "  CD [path]         change / show current directory\r\n"
-"  A:  /  B:         switch drive (A:=boot disk, B:=other floppy)\r\n"
+"  A:  B:  C: ...    switch drive (A:,B:=floppy, C:-=SCSI hard disk)\r\n"
 "  TYPE file         display file contents\r\n"
 "  COPY src dst      copy file (wildcards OK, dst may be a directory)\r\n"
 "  DEL file          delete file (wildcards OK)\r\n"
@@ -670,7 +671,7 @@ static void cmd_free(const char *arg)
     struct dos_freeinf fi;
     int r;
 
-    if (letter < 'A' || letter > 'B') {
+    if (letter < 'A' || letter >= 'A' + drive_count()) {
         con_puts("Invalid drive\r\n");
         return;
     }
@@ -894,13 +895,13 @@ static void dispatch(char *line)
         }
     }
 
-    /* drive switch "A:" / "B:" */
+    /* drive switch "A:", "B:", ... */
     if (cmd[0] && cmd[1] == ':' && cmd[2] == 0) {
         int letter = cmd[0];
         int r;
         if (letter >= 'a' && letter <= 'z')
             letter -= 32;
-        if (letter != 'A' && letter != 'B') {
+        if (letter < 'A' || letter >= 'A' + drive_count()) {
             con_puts("Invalid drive\r\n");
             return;
         }
@@ -1048,6 +1049,7 @@ int main(void)
     int r;
 
     dos_table_init();
+    hdd_init();
     con_cursor_on();
     con_puts("\x1b[2J\x1b[1mHalfling68k for X680x0\x1b[m version " VERSION "\r\n"
          "Copyright 2026 Yuichi Nakamura (@yunkya2)\r\n"

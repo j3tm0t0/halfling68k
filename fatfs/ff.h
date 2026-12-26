@@ -138,6 +138,7 @@ typedef struct {
     BYTE    fsi_flag;        /* FSINFO status (b7:disabled, b0:dirty) */
     WORD    id;                /* Volume mount ID */
     WORD    n_rootdir;        /* Number of root directory entries (FAT12/16) */
+    BYTE    fat16be;        /* Halfling68k: FAT16 entries are big-endian (Human68k hard disk) */
     WORD    csize;            /* Cluster size [sectors] */
 #if FF_MAX_SS != FF_MIN_SS
     WORD    ssize;            /* Sector size (512, 1024, 2048 or 4096) */
