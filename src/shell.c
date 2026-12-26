@@ -5,7 +5,8 @@
  * exception, see dos.h / doscall.s / dos.c); the DOS layer uses
  * FatFs (ChaN, R0.15) and IOCS ROM services underneath.
  * Drive A: is the boot floppy, B: is the other one.
- * 2HD media (1024 bytes/sector), FAT12, 8.3 SJIS file names.
+ * 2HD media (1024 bytes/sector, FAT12) and SCSI hard disk partitions,
+ * 8.3 SJIS file names.
  */
 #include "console.h"
 #include "dos.h"

@@ -134,11 +134,13 @@ static void cache_store(BYTE pdrv, LBA_t sector, const BYTE *data)
  * D0 = 0 on success. */
 #define S_INQUIRY    0x20
 #define S_READ        0x21
+#define S_WRITE        0x22
 #define S_TESTUNIT    0x24
 #define S_READCAP    0x25
 #define S_READEXT    0x26
+#define S_WRITEEXT    0x27
 
-/* Limits of the 6-byte READ command behind _S_READ */
+/* Limits of the 6-byte commands behind _S_READ / _S_WRITE */
 #define S_MAX_BLOCK    0x200000UL
 #define S_MAX_COUNT    255
 
@@ -180,18 +182,20 @@ static int scsi_call(int fn, DWORD block, DWORD count, int id, int code,
     return _d0;
 }
 
-/* Read 1KB sectors counted from the start of the disk. */
-static DRESULT scsi_read(int id, int shift, BYTE *buff, DWORD sector,
-             UINT count)
+/* Read/write 1KB sectors counted from the start of the disk. */
+static DRESULT scsi_rw(int id, int shift, BYTE *buff, DWORD sector,
+               UINT count, int write)
 {
     while (count > 0) {
         UINT n = S_MAX_COUNT >> shift;
         DWORD block = sector << shift;
+        int ext, fn;
         if (n > count)
             n = count;
-        if (scsi_call(block + (n << shift) > S_MAX_BLOCK ?
-                  S_READEXT : S_READ,
-                  block, n << shift, id, 2 - shift, buff) != 0)
+        ext = block + (n << shift) > S_MAX_BLOCK;
+        fn = write ? (ext ? S_WRITEEXT : S_WRITE)
+                   : (ext ? S_READEXT : S_READ);
+        if (scsi_call(fn, block, n << shift, id, 2 - shift, buff) != 0)
             return RES_ERROR;
         buff += n * SECTOR_SIZE;
         sector += n;
@@ -200,15 +204,18 @@ static DRESULT scsi_read(int id, int shift, BYTE *buff, DWORD sector,
     return RES_OK;
 }
 
-static DRESULT hdd_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
+/* The range check keeps a corrupt FAT from reaching the partition
+ * table or a neighbouring partition. */
+static DRESULT hdd_rw(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count,
+              int write)
 {
     int i = pdrv - FD_DRIVES;
 
     if (i >= nparts || sector >= parts[i].size ||
         count > parts[i].size - sector)
         return RES_PARERR;
-    return scsi_read(parts[i].id, parts[i].shift, buff,
-             parts[i].start + sector, count);
+    return scsi_rw(parts[i].id, parts[i].shift, buff,
+               parts[i].start + sector, count, write);
 }
 
 static DWORD be32(const BYTE *p)
@@ -247,10 +254,10 @@ static void scan_disk(int id)
         return;
     total = (total >> shift) + (((total + 1) & ((1 << shift) - 1)) == 0);
 
-    if (scsi_read(id, shift, buf, 0, 1) != RES_OK ||
+    if (scsi_rw(id, shift, buf, 0, 1, 0) != RES_OK ||
         __builtin_memcmp(buf, "X68SCSI1", 8) != 0)
         return;
-    if (scsi_read(id, shift, buf, PT_SECTOR, 1) != RES_OK ||
+    if (scsi_rw(id, shift, buf, PT_SECTOR, 1, 0) != RES_OK ||
         __builtin_memcmp(buf, "X68K", 4) != 0)
         return;
     for (i = 1; i <= PT_ENTRIES; i++) {
@@ -295,9 +302,7 @@ void hdd_init(void)
 
 DSTATUS disk_status(BYTE pdrv)
 {
-    if (pdrv >= drive_count())
-        return STA_NOINIT;
-    return pdrv < FD_DRIVES ? 0 : STA_PROTECT;
+    return pdrv < drive_count() ? 0 : STA_NOINIT;
 }
 
 DSTATUS disk_initialize(BYTE pdrv)
@@ -310,7 +315,7 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
     UINT i;
     DRESULT r;
     if (pdrv >= FD_DRIVES)
-        return hdd_read(pdrv, buff, sector, count);
+        return hdd_rw(pdrv, buff, sector, count, 0);
     for (i = 0; i < count; i++) {
         int e = cache_find(pdrv, sector + i);
         if (e < 0)
@@ -335,7 +340,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
     DRESULT r;
     UINT i;
     if (pdrv >= FD_DRIVES)
-        return RES_WRPRT;
+        return hdd_rw(pdrv, (BYTE *)buff, sector, count, 1);
     r = rw_sectors(pdrv, (BYTE *)buff, sector, count, 1);
     if (r != RES_OK)
         return r;
